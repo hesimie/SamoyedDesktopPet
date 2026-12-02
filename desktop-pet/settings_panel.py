@@ -1,0 +1,452 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from PySide6.QtCore import QDateTime, QObject, QPoint, QRect, QRunnable, QSignalBlocker, QSize, QThreadPool, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDateTimeEdit,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app_state import StateStore
+from focus_controls import DEFAULT_MINUTES, FocusControls
+from panel_theme import navigation_icon, panel_styles
+from reminders import Reminder, ReminderScheduler
+from weather import PRESET_CITIES, WeatherResult, WeatherService
+
+
+class WeatherRequest(QRunnable):
+    class Signals(QObject):
+        finished = Signal(str, object)
+
+    def __init__(self, service: WeatherService, city: str):
+        super().__init__()
+        self.service = service
+        self.city = city
+        self.signals = self.Signals()
+
+    def run(self):
+        self.signals.finished.emit(self.city, self.service.fetch(self.city))
+
+
+class SettingsPanel(QWidget):
+    default_minutes_changed = Signal(int)
+    rain_changed = Signal(bool)
+    weather_started = Signal(str)
+    weather_resolved = Signal(object)
+
+    def __init__(
+        self,
+        state_store: StateStore,
+        weather_service: WeatherService,
+        reminder_scheduler: ReminderScheduler,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.state_store = state_store
+        self.weather_service = weather_service
+        self.scheduler = reminder_scheduler
+        self.rainy = False
+        self.setWindowTitle("桌宠设置")
+        self.resize(700, 570)
+        self.setObjectName("settings")
+        self.weather_cache = self.state_store.load().get("weather_cache")
+        if not isinstance(self.weather_cache, dict):
+            self.weather_cache = {}
+
+        self.city_combo = QComboBox()
+        self.city_combo.addItems(PRESET_CITIES)
+        self.city_combo.setAccessibleName("天气城市")
+        self.refresh_button = QPushButton("刷新天气")
+        self.refresh_button.clicked.connect(self.refresh_weather)
+        self.weather_label = QLabel()
+        self.weather_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.weather_label.setWordWrap(True)
+        self.weather_label.setObjectName("secondary")
+        self.weather_temperature = QLabel("—")
+        self.weather_temperature.setObjectName("temperature")
+        self.weather_summary = QLabel("当前气温")
+        self.weather_summary.setObjectName("metricCaption")
+        attribution = QLabel('天气数据由 <a href="https://open-meteo.com/">Open-Meteo</a> 提供')
+        self.attribution = attribution
+        attribution.setOpenExternalLinks(True)
+        attribution.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+                                            | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+
+        self.focus_minutes = QSpinBox()
+        self.focus_minutes.setRange(1, 1440)
+        self.focus_minutes.setSuffix(" 分钟")
+        self.focus_minutes.setKeyboardTracking(False)
+        self.focus_clock = QLabel("25:00")
+        self.focus_clock.setObjectName("focusClock")
+        clock_font = QFont("Segoe UI Variable Display")
+        clock_font.setFeature(QFont.Tag("tnum"), 1)
+        self.focus_clock.setFont(clock_font)
+        self.focus_status = QLabel("准备开始")
+        self.focus_status.setObjectName("secondary")
+        self.focus_start = QPushButton("开始专注")
+        self.focus_start.setObjectName("primary")
+        self.focus_pause = QPushButton("暂停")
+        self.focus_cancel = QPushButton("取消")
+        self.focus_custom = QPushButton("自定义时长…")
+
+        self.title_input = QLineEdit()
+        self.title_input.setMaxLength(120)
+        self.title_input.setPlaceholderText("例如：喝水")
+        self.due_input = QDateTimeEdit()
+        self.due_input.setCalendarPopup(True)
+        self.due_input.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.reset_due_input()
+        self.repeat_check = QCheckBox("每日重复")
+        self.add_button = QPushButton("添加提醒")
+        self.add_button.setObjectName("primary")
+        self.edit_button = QPushButton("保存修改")
+        self.delete_button = QPushButton("删除选中")
+        self.delete_button.setObjectName("destructive")
+        self.reminder_list = QListWidget()
+        self.reminder_list.setObjectName("reminders")
+        self.reminder_list.setAccessibleName("日常提醒列表")
+        self.reminder_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.empty_reminders = QLabel("还没有提醒")
+        self.empty_reminders.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_reminders.setObjectName("secondary")
+        self.reminder_view = QStackedWidget()
+        self.reminder_view.addWidget(self.empty_reminders)
+        self.reminder_view.addWidget(self.reminder_list)
+        self.reminder_view.setMinimumHeight(112)
+        self.status_label = QLabel()
+        self.status_label.setObjectName("secondary")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setWordWrap(True)
+
+        weather, weather_layout = self.make_page("天气")
+        weather_row = QHBoxLayout()
+        city_label = QLabel("城市")
+        city_label.setBuddy(self.city_combo)
+        weather_row.addWidget(city_label)
+        weather_row.addWidget(self.city_combo)
+        weather_row.addStretch()
+        weather_row.addWidget(self.refresh_button)
+        weather_layout.addLayout(weather_row)
+        reading = QFrame()
+        reading.setObjectName("reading")
+        reading_layout = QVBoxLayout(reading)
+        reading_layout.setContentsMargins(20, 17, 20, 17)
+        reading_layout.setSpacing(4)
+        reading_layout.addWidget(self.weather_summary)
+        reading_layout.addWidget(self.weather_temperature)
+        reading_layout.addWidget(self.weather_label)
+        weather_layout.addWidget(reading)
+        weather_layout.addStretch()
+        weather_layout.addWidget(attribution)
+
+        focus, focus_layout = self.make_page("专注")
+        timer_box = QFrame()
+        timer_box.setObjectName("reading")
+        timer_layout = QVBoxLayout(timer_box)
+        timer_layout.setContentsMargins(20, 18, 20, 18)
+        timer_layout.setSpacing(6)
+        timer_layout.addWidget(self.focus_status)
+        timer_layout.addWidget(self.focus_clock)
+        timer_actions = QHBoxLayout()
+        for button in (self.focus_start, self.focus_pause, self.focus_cancel):
+            timer_actions.addWidget(button)
+        timer_actions.addStretch()
+        timer_layout.addLayout(timer_actions)
+        focus_layout.addWidget(timer_box)
+        focus_options = QHBoxLayout()
+        shortcut = QLabel("快捷时长")
+        shortcut.setBuddy(self.focus_minutes)
+        focus_options.addWidget(shortcut)
+        focus_options.addWidget(self.focus_minutes)
+        focus_options.addStretch()
+        focus_options.addWidget(self.focus_custom)
+        focus_layout.addLayout(focus_options)
+        focus_layout.addStretch()
+
+        reminders, reminder_layout = self.make_page("提醒")
+        reminder_layout.addWidget(self.reminder_view, 1)
+        form = QFormLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(7)
+        form.addRow("提醒内容", self.title_input)
+        form.addRow("提醒时间", self.due_input)
+        form.addRow(self.repeat_check)
+        reminder_layout.addLayout(form)
+        reminder_buttons = QHBoxLayout()
+        for button in (self.add_button, self.edit_button, self.delete_button):
+            reminder_buttons.addWidget(button)
+        reminder_layout.addLayout(reminder_buttons)
+
+        self.navigation = QListWidget()
+        self.navigation.setObjectName("navigation")
+        self.navigation.setAccessibleName("功能导航")
+        self.navigation.setFixedWidth(150)
+        self.navigation.setIconSize(QSize(20, 20))
+        self.navigation.addItems(("天气", "专注", "提醒"))
+        pages = QStackedWidget()
+        pages.setObjectName("pages")
+        for page in (weather, focus, reminders):
+            pages.addWidget(page)
+        self.navigation.currentRowChanged.connect(pages.setCurrentIndex)
+        self.navigation.setCurrentRow(0)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.navigation)
+        content = QVBoxLayout()
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        content.addWidget(pages, 1)
+        content.addWidget(self.status_label)
+        self.status_label.setObjectName("panelStatus")
+        self.status_label.hide()
+        layout.addLayout(content, 1)
+
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
+        self.apply_theme()
+
+        self.add_button.clicked.connect(self.add_reminder)
+        self.edit_button.clicked.connect(self.edit_selected)
+        self.delete_button.clicked.connect(self.delete_selected)
+        self.reminder_list.currentRowChanged.connect(self.load_selected)
+
+        state = self.state_store.load()
+        city = state.get("city")
+        if isinstance(city, str) and city in PRESET_CITIES:
+            self.city_combo.setCurrentText(city)
+        minutes = state.get("focus_minutes", DEFAULT_MINUTES)
+        if type(minutes) is not int or not 1 <= minutes <= 1440:
+            minutes = DEFAULT_MINUTES
+        self.focus_minutes.setValue(minutes)
+        self.city_combo.currentTextChanged.connect(self.change_city)
+        self.focus_minutes.valueChanged.connect(self.change_focus_minutes)
+        self.show_cached_weather()
+        self.refresh_reminders()
+        self.load_selected(-1)
+
+    @staticmethod
+    def make_page(title: str) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(15)
+        heading = QLabel(title)
+        heading.setObjectName("pageTitle")
+        layout.addWidget(heading)
+        return page, layout
+
+    def apply_theme(self, scheme=None):
+        if scheme is None:
+            scheme = QGuiApplication.styleHints().colorScheme()
+        dark = scheme == Qt.ColorScheme.Dark
+        self.setStyleSheet(panel_styles(dark))
+        for row in range(self.navigation.count()):
+            self.navigation.item(row).setIcon(navigation_icon(row, dark))
+        palette = self.attribution.palette()
+        palette.setColor(QPalette.ColorRole.Link, QColor("#86b1ff" if dark else "#235bbd"))
+        self.attribution.setPalette(palette)
+
+    def fit_to_screen(self, area: QRect):
+        frame = self.frameGeometry()
+        frame_margin = frame.size() - self.size()
+        available = area.size() - frame_margin
+        self.resize(self.size().boundedTo(available))
+        frame = self.frameGeometry()
+        x = min(max(frame.left(), area.left()), area.right() - frame.width() + 1)
+        y = min(max(frame.top(), area.top()), area.bottom() - frame.height() + 1)
+        self.move(QPoint(max(x, area.left()), max(y, area.top())))
+
+    def bind_focus(self, focus: FocusControls):
+        self.focus = focus
+        self.focus_start.clicked.connect(focus.start_preset)
+        self.focus_custom.clicked.connect(focus.open_custom_duration)
+        self.focus_pause.clicked.connect(self.toggle_focus_pause)
+        self.focus_cancel.clicked.connect(focus.cancel)
+        focus.status_changed.connect(self.refresh_focus)
+        self.refresh_focus()
+
+    def toggle_focus_pause(self):
+        if self.focus.timer.paused:
+            self.focus.resume()
+        else:
+            self.focus.pause()
+
+    def refresh_focus(self):
+        timer = self.focus.timer
+        seconds = timer.remaining_seconds if timer.active else self.focus.default_minutes * 60
+        minutes, seconds = divmod(seconds, 60)
+        clock = f"{minutes:02d}:{seconds:02d}"
+        if self.focus_clock.text() != clock:
+            self.focus_clock.setText(clock)
+        self.focus_status.setText("已暂停" if timer.paused else "专注中" if timer.active else "准备开始")
+        self.focus_start.setEnabled(not timer.active)
+        self.focus_custom.setEnabled(not timer.active)
+        self.focus_pause.setText("继续" if timer.paused else "暂停")
+        self.focus_pause.setEnabled(timer.active)
+        self.focus_cancel.setEnabled(timer.active)
+
+    def save_values(self, **values) -> bool:
+        state = self.state_store.load()
+        state.update(values)
+        try:
+            self.state_store.save(state)
+        except OSError:
+            self.show_status("无法保存设置，请检查本地数据目录的写入权限。")
+            return False
+        return True
+
+    def change_city(self, city: str):
+        self.save_values(city=city)
+        self.show_cached_weather()
+
+    def show_status(self, text: str):
+        self.status_label.setText(text)
+        self.status_label.setVisible(bool(text))
+
+    def change_focus_minutes(self, minutes: int):
+        if self.save_values(focus_minutes=minutes):
+            self.default_minutes_changed.emit(minutes)
+
+    def refresh_weather(self):
+        if not self.refresh_button.isEnabled():
+            return
+        city = self.city_combo.currentText()
+        self.refresh_button.setEnabled(False)
+        self.show_cached_weather()
+        self.weather_started.emit(city)
+        request = WeatherRequest(self.weather_service, city)
+        request.signals.finished.connect(self.weather_finished)
+        QThreadPool.globalInstance().start(request)
+
+    def show_cached_weather(self):
+        city = self.city_combo.currentText()
+        try:
+            result = WeatherResult.from_record(city, self.weather_cache.get(city))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.set_rain(False)
+            self.weather_temperature.setText("—")
+            self.weather_summary.setText(f"{city} · 当前气温")
+            self.weather_label.setText("尚无天气数据。" if self.refresh_button.isEnabled() else "正在查询天气…")
+        else:
+            self.display_weather(result)
+            if not self.refresh_button.isEnabled():
+                self.weather_label.setText(self.weather_label.text() + "\n正在查询天气…")
+
+    @Slot(str, object)
+    def weather_finished(self, city: str, result: WeatherResult):
+        self.refresh_button.setEnabled(True)
+        if not result.error:
+            self.weather_cache[city] = result.to_record()
+            self.save_values(weather_cache=self.weather_cache)
+        if city != self.city_combo.currentText():
+            self.show_cached_weather()
+            return
+        if result.error:
+            try:
+                result = WeatherResult.from_record(city, self.weather_cache.get(city))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                self.set_rain(False)
+                self.weather_label.setText("天气查询失败，暂无缓存。")
+                self.weather_resolved.emit(result)
+                return
+            self.display_weather(result)
+            self.weather_label.setText("天气查询失败，显示缓存。\n" + self.weather_label.text())
+            self.weather_resolved.emit(result)
+            return
+        self.display_weather(result)
+        self.weather_resolved.emit(result)
+
+    def display_weather(self, result: WeatherResult):
+        self.set_rain(result.is_rainy)
+        cache = "（缓存）" if result.from_cache else ""
+        updated = result.observed_at.astimezone().strftime("%Y-%m-%d %H:%M")
+        self.weather_temperature.setText(f"{result.temperature_c:.1f}°")
+        self.weather_summary.setText(f"{result.city} · {result.weather_text}{cache} · 当前气温")
+        self.weather_label.setText(
+            f"今日最低 {result.low_c:.1f}°C  最高 {result.high_c:.1f}°C\n更新时间 {updated}"
+        )
+
+    def set_rain(self, rainy: bool):
+        if self.rainy != rainy:
+            self.rainy = rainy
+            self.rain_changed.emit(rainy)
+
+    def reset_due_input(self):
+        due = datetime.now().replace(second=0, microsecond=0) + timedelta(minutes=5)
+        self.due_input.setDateTime(QDateTime(due))
+
+    def refresh_reminders(self):
+        selected = self.reminder_list.currentRow()
+        with QSignalBlocker(self.reminder_list):
+            self.reminder_list.clear()
+            for reminder in self.scheduler.reminders:
+                time = reminder.next_due.strftime("%Y-%m-%d %H:%M") if reminder.next_due else "已完成"
+                repeat = " · 每日" if reminder.repeat_daily else ""
+                self.reminder_list.addItem(f"{time} · {reminder.title}{repeat}")
+            if 0 <= selected < self.reminder_list.count():
+                self.reminder_list.setCurrentRow(selected)
+        self.reminder_view.setCurrentIndex(int(bool(self.scheduler.reminders)))
+
+    def load_selected(self, row: int):
+        self.edit_button.setEnabled(row >= 0)
+        self.delete_button.setEnabled(row >= 0)
+        if row >= 0:
+            reminder = self.scheduler.reminders[row]
+            self.title_input.setText(reminder.title)
+            self.due_input.setDateTime(QDateTime(reminder.next_due or reminder.due_at))
+            self.repeat_check.setChecked(reminder.repeat_daily)
+
+    def read_reminder(self, reminder_id: str) -> Reminder | None:
+        title = self.title_input.text().strip()
+        if not title:
+            self.show_status("请填写提醒标题。")
+            return None
+        due = self.due_input.dateTime().toPython().replace(second=0, microsecond=0, tzinfo=None)
+        return Reminder(reminder_id, title, due, self.repeat_check.isChecked())
+
+    def save_reminders(self, reminders: list[Reminder], message: str):
+        if self.save_values(reminders=[reminder.to_dict() for reminder in reminders]):
+            self.scheduler.reminders[:] = reminders
+            self.refresh_reminders()
+            self.reminder_list.setCurrentRow(-1)
+            self.load_selected(-1)
+            self.title_input.clear()
+            self.repeat_check.setChecked(False)
+            self.reset_due_input()
+            self.show_status(message)
+
+    def add_reminder(self):
+        reminder = self.read_reminder(uuid4().hex)
+        if reminder is not None:
+            self.save_reminders([*self.scheduler.reminders, reminder], "提醒已添加。")
+
+    def edit_selected(self):
+        row = self.reminder_list.currentRow()
+        if row >= 0:
+            reminders = self.scheduler.reminders.copy()
+            reminder = self.read_reminder(reminders[row].id)
+            if reminder is not None:
+                reminders[row] = reminder
+                self.save_reminders(reminders, "提醒已修改。")
+
+    def delete_selected(self):
+        row = self.reminder_list.currentRow()
+        if row >= 0:
+            reminders = self.scheduler.reminders.copy()
+            reminders.pop(row)
+            self.save_reminders(reminders, "提醒已删除。")

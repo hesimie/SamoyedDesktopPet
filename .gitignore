@@ -1,0 +1,23 @@
+# Local reference material and continuation records
+/photos/
+/.codex-handoffs/
+/选题调研/
+/项目总控/
+/docs/superpowers/
+/video_work/
+/立绘/
+/视频/
+/release-archive/
+/$null
+
+# Development environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Windows prototype build output
+/desktop-pet/build/
+/desktop-pet/dist/
+/desktop-pet/release-build/
+/desktop-pet/*.zip

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"
+     viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">微笑的 Q 版萨摩耶</title>
+
+  <!-- Short ears sit low in the thick cheek and neck fur. -->
+  <path fill="#fffaf7" stroke="#34364d" stroke-width="4.5" stroke-linejoin="round"
+        d="M23 44C22 31 24 18 29 13c4-4 13 6 22 15
+           8-3 18-3 26 0 9-9 18-19 22-15 5 5 7 18 6 31
+           9 8 14 19 15 28l-5-2c5 8 6 17 3 24l-6-3
+           c-3 9-9 15-16 19l-1-5c-8 8-19 12-31 13-12-1-23-5-31-13l-1 5
+           c-7-4-13-10-16-19l-6 3c-3-7-2-16 3-24l-5 2c1-9 6-20 15-28Z"/>
+
+  <path fill="#dedff1"
+        d="M12 79c4 4 8 6 12 6-1-4-1-8 0-11 5 18 20 29 40 29
+           s35-11 40-29c1 3 1 7 0 11 4 0 8-2 12-6 1 4 2 8 1 12l-6-3
+           c-3 9-9 15-14 18l-1-5c-8 8-19 13-32 15-13-2-24-7-32-15l-1 5
+           c-5-3-11-9-14-18l-6 3c-1-4 0-8 1-12Z"/>
+  <path fill="#e8b6c2"
+        d="M31 21c4 2 9 7 12 11-5 2-9 5-13 9-1-8 0-15 1-20Z
+           M97 21c-4 2-9 7-12 11 5 2 9 5 13 9 1-8 0-15-1-20Z"/>
+
+  <!-- The wider bridge and softly shaded muzzle give the dog a visible snout. -->
+  <path fill="#e6e1e8"
+        d="M42 72c4-8 10-16 22-16s18 8 22 16c6 3 7 8 5 14
+           -4 10-13 19-27 19S41 96 37 86c-2-6-1-11 5-14Z"/>
+  <path fill="#34364d"
+        d="M39 77c7 5 15 3 25 2 10 1 18 3 25-2-2 10-12 23-25 24S41 87 39 77Z"/>
+  <path fill="#fff"
+        d="M45 72c4-9 12-12 19-12s15 3 19 12c4 3 7 4 7 6
+           -4 8-16 10-26 3-10 7-22 5-26-3 0-2 3-3 7-6Z"/>
+  <path fill="#34364d"
+        d="M52 71c0-4 5-6 12-6s12 2 12 6c0 4-7 9-12 9s-12-5-12-9Z"/>
+  <path fill="none" stroke="#34364d" stroke-width="2.5" stroke-linecap="round"
+        d="M64 78v4"/>
+  <path fill="#ee91a9" d="M56 93c3-3 13-3 16 0v4c0 5-3 8-8 8s-8-3-8-8Z"/>
+  <path d="M64 93v4" fill="none" stroke="#c45f7e" stroke-width="1.7"
+        stroke-linecap="round"/>
+
+  <g fill="#34364d">
+    <ellipse cx="42" cy="58" rx="6.6" ry="7.5" transform="rotate(-12 42 58)"/>
+    <ellipse cx="86" cy="58" rx="6.6" ry="7.5" transform="rotate(12 86 58)"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="43.4" cy="55.3" r="2"/>
+    <circle cx="87.4" cy="55.3" r="2"/>
+  </g>
+</svg>
