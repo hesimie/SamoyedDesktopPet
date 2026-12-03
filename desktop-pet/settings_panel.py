@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from html import escape
 from uuid import uuid4
 
 from PySide6.QtCore import QDateTime, QObject, QPoint, QRect, QRunnable, QSignalBlocker, QSize, QThreadPool, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSpinBox,
     QStackedWidget,
@@ -24,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from app_state import StateStore
 from focus_controls import DEFAULT_MINUTES, FocusControls
-from panel_theme import navigation_icon, panel_styles
+from panel_theme import interface_font, panel_styles, set_primary, surface_icon, theme_colors
 from reminders import Reminder, ReminderScheduler
 from weather import PRESET_CITIES, WeatherResult, WeatherService
 
@@ -57,12 +59,13 @@ class SettingsPanel(QWidget):
         parent: QWidget | None = None,
     ):
         super().__init__(parent, Qt.WindowType.Window)
+        self.setFont(interface_font())
         self.state_store = state_store
         self.weather_service = weather_service
         self.scheduler = reminder_scheduler
         self.rainy = False
-        self.setWindowTitle("桌宠设置")
-        self.resize(700, 570)
+        self.setWindowTitle("萨摩耶桌宠 · 设置")
+        self.resize(700, 510)
         self.setObjectName("settings")
         self.weather_cache = self.state_store.load().get("weather_cache")
         if not isinstance(self.weather_cache, dict):
@@ -79,9 +82,15 @@ class SettingsPanel(QWidget):
         self.weather_label.setObjectName("secondary")
         self.weather_temperature = QLabel("—")
         self.weather_temperature.setObjectName("temperature")
+        self.weather_temperature.setAccessibleName("当前气温（摄氏度）")
+        self.weather_symbol = QLabel()
+        self.weather_symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.weather_symbol.setObjectName("weatherSymbol")
+        self.weather_symbol.setFixedSize(84, 84)
+        self.weather_symbol_name = "cloud"
         self.weather_summary = QLabel("当前气温")
         self.weather_summary.setObjectName("metricCaption")
-        attribution = QLabel('天气数据由 <a href="https://open-meteo.com/">Open-Meteo</a> 提供')
+        attribution = QLabel()
         self.attribution = attribution
         attribution.setOpenExternalLinks(True)
         attribution.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByKeyboard
@@ -97,7 +106,6 @@ class SettingsPanel(QWidget):
         clock_font.setFeature(QFont.Tag("tnum"), 1)
         self.focus_clock.setFont(clock_font)
         self.focus_status = QLabel("准备开始")
-        self.focus_status.setObjectName("secondary")
         self.focus_start = QPushButton("开始专注")
         self.focus_start.setObjectName("primary")
         self.focus_pause = QPushButton("暂停")
@@ -125,32 +133,39 @@ class SettingsPanel(QWidget):
         self.empty_reminders.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_reminders.setObjectName("secondary")
         self.reminder_view = QStackedWidget()
+        self.reminder_view.setObjectName("reminderView")
         self.reminder_view.addWidget(self.empty_reminders)
         self.reminder_view.addWidget(self.reminder_list)
-        self.reminder_view.setMinimumHeight(112)
+        self.reminder_view.setMinimumHeight(100)
         self.status_label = QLabel()
         self.status_label.setObjectName("secondary")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
 
         weather, weather_layout = self.make_page("天气")
-        weather_row = QHBoxLayout()
+        reading = QFrame()
+        reading.setObjectName("weatherReading")
+        reading_layout = QVBoxLayout(reading)
+        reading_layout.setContentsMargins(22, 19, 22, 19)
+        reading_layout.setSpacing(6)
+        weather_metric = QHBoxLayout()
+        weather_text = QVBoxLayout()
+        weather_text.setSpacing(0)
+        weather_text.addWidget(self.weather_summary)
+        weather_text.addWidget(self.weather_temperature)
+        weather_metric.addLayout(weather_text, 1)
+        weather_metric.addWidget(self.weather_symbol)
+        reading_layout.addLayout(weather_metric)
+        reading_layout.addWidget(self.weather_label)
+        weather_layout.addWidget(reading)
         city_label = QLabel("城市")
         city_label.setBuddy(self.city_combo)
+        weather_row = QHBoxLayout()
         weather_row.addWidget(city_label)
         weather_row.addWidget(self.city_combo)
         weather_row.addStretch()
         weather_row.addWidget(self.refresh_button)
         weather_layout.addLayout(weather_row)
-        reading = QFrame()
-        reading.setObjectName("reading")
-        reading_layout = QVBoxLayout(reading)
-        reading_layout.setContentsMargins(20, 17, 20, 17)
-        reading_layout.setSpacing(4)
-        reading_layout.addWidget(self.weather_summary)
-        reading_layout.addWidget(self.weather_temperature)
-        reading_layout.addWidget(self.weather_label)
-        weather_layout.addWidget(reading)
         weather_layout.addStretch()
         weather_layout.addWidget(attribution)
 
@@ -158,11 +173,13 @@ class SettingsPanel(QWidget):
         timer_box = QFrame()
         timer_box.setObjectName("reading")
         timer_layout = QVBoxLayout(timer_box)
-        timer_layout.setContentsMargins(20, 18, 20, 18)
+        timer_layout.setContentsMargins(22, 20, 22, 20)
         timer_layout.setSpacing(6)
+        self.focus_status.setObjectName("focusStatus")
         timer_layout.addWidget(self.focus_status)
         timer_layout.addWidget(self.focus_clock)
         timer_actions = QHBoxLayout()
+        timer_actions.setSpacing(8)
         for button in (self.focus_start, self.focus_pause, self.focus_cancel):
             timer_actions.addWidget(button)
         timer_actions.addStretch()
@@ -180,24 +197,54 @@ class SettingsPanel(QWidget):
 
         reminders, reminder_layout = self.make_page("提醒")
         reminder_layout.addWidget(self.reminder_view, 1)
+        editor = QFrame()
+        editor.setObjectName("reading")
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(16, 12, 16, 12)
+        editor_layout.setSpacing(8)
+        self.editor_title = QLabel("新建提醒")
+        self.editor_title.setObjectName("sectionTitle")
+        editor_layout.addWidget(self.editor_title)
         form = QFormLayout()
         form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(7)
+        form.setVerticalSpacing(6)
         form.addRow("提醒内容", self.title_input)
         form.addRow("提醒时间", self.due_input)
         form.addRow(self.repeat_check)
-        reminder_layout.addLayout(form)
+        editor_layout.addLayout(form)
         reminder_buttons = QHBoxLayout()
-        for button in (self.add_button, self.edit_button, self.delete_button):
-            reminder_buttons.addWidget(button)
-        reminder_layout.addLayout(reminder_buttons)
+        reminder_buttons.addWidget(self.add_button)
+        reminder_buttons.addWidget(self.edit_button)
+        reminder_buttons.addStretch()
+        reminder_buttons.addWidget(self.delete_button)
+        editor_layout.addLayout(reminder_buttons)
+        reminder_layout.addWidget(editor)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(148)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(12, 24, 12, 12)
+        sidebar_layout.setSpacing(18)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(5, 0, 0, 0)
+        brand.setSpacing(6)
+        mark = QLabel()
+        mark.setPixmap(self.windowIcon().pixmap(32, 32))
+        brand.addWidget(mark)
+        brand_label = QLabel("萨摩耶桌宠")
+        brand_label.setObjectName("sidebarTitle")
+        brand.addWidget(brand_label, 1)
+        sidebar_layout.addLayout(brand)
 
         self.navigation = QListWidget()
         self.navigation.setObjectName("navigation")
         self.navigation.setAccessibleName("功能导航")
-        self.navigation.setFixedWidth(150)
         self.navigation.setIconSize(QSize(20, 20))
         self.navigation.addItems(("天气", "专注", "提醒"))
+        for row in range(self.navigation.count()):
+            self.navigation.item(row).setSizeHint(QSize(0, 44))
+        sidebar_layout.addWidget(self.navigation, 1)
         pages = QStackedWidget()
         pages.setObjectName("pages")
         for page in (weather, focus, reminders):
@@ -207,7 +254,7 @@ class SettingsPanel(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.navigation)
+        layout.addWidget(sidebar)
         content = QVBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
@@ -216,6 +263,11 @@ class SettingsPanel(QWidget):
         self.status_label.setObjectName("panelStatus")
         self.status_label.hide()
         layout.addLayout(content, 1)
+        QWidget.setTabOrder(self.navigation, self.city_combo)
+        QWidget.setTabOrder(self.refresh_button, self.attribution)
+        QWidget.setTabOrder(self.focus_cancel, self.focus_minutes)
+        QWidget.setTabOrder(self.focus_minutes, self.focus_custom)
+        QWidget.setTabOrder(self.reminder_list, self.title_input)
 
         QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
         self.apply_theme()
@@ -243,8 +295,8 @@ class SettingsPanel(QWidget):
     def make_page(title: str) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(15)
+        layout.setContentsMargins(26, 20, 26, 20)
+        layout.setSpacing(12)
         heading = QLabel(title)
         heading.setObjectName("pageTitle")
         layout.addWidget(heading)
@@ -255,11 +307,18 @@ class SettingsPanel(QWidget):
             scheme = QGuiApplication.styleHints().colorScheme()
         dark = scheme == Qt.ColorScheme.Dark
         self.setStyleSheet(panel_styles(dark))
-        for row in range(self.navigation.count()):
-            self.navigation.item(row).setIcon(navigation_icon(row, dark))
-        palette = self.attribution.palette()
-        palette.setColor(QPalette.ColorRole.Link, QColor("#86b1ff" if dark else "#235bbd"))
-        self.attribution.setPalette(palette)
+        self.dark = dark
+        for row, symbol in enumerate(("cloud", "clock", "reminder")):
+            self.navigation.item(row).setIcon(surface_icon(symbol, dark))
+        self.set_weather_symbol(self.weather_symbol_name)
+        self.attribution.setText(
+            f'天气数据由 <a href="https://open-meteo.com/" '
+            f'style="color:{theme_colors(dark).accent}">Open-Meteo</a> 提供'
+        )
+
+    def set_weather_symbol(self, symbol: str):
+        self.weather_symbol_name = symbol
+        self.weather_symbol.setPixmap(surface_icon(symbol, self.dark, 42).pixmap(42, 42))
 
     def fit_to_screen(self, area: QRect):
         frame = self.frameGeometry()
@@ -294,6 +353,8 @@ class SettingsPanel(QWidget):
         if self.focus_clock.text() != clock:
             self.focus_clock.setText(clock)
         self.focus_status.setText("已暂停" if timer.paused else "专注中" if timer.active else "准备开始")
+        set_primary(self.focus_start, not timer.active)
+        set_primary(self.focus_pause, timer.active)
         self.focus_start.setEnabled(not timer.active)
         self.focus_custom.setEnabled(not timer.active)
         self.focus_pause.setText("继续" if timer.paused else "暂停")
@@ -339,6 +400,7 @@ class SettingsPanel(QWidget):
             result = WeatherResult.from_record(city, self.weather_cache.get(city))
         except (KeyError, TypeError, ValueError, OverflowError):
             self.set_rain(False)
+            self.set_weather_symbol("cloud")
             self.weather_temperature.setText("—")
             self.weather_summary.setText(f"{city} · 当前气温")
             self.weather_label.setText("尚无天气数据。" if self.refresh_button.isEnabled() else "正在查询天气…")
@@ -373,6 +435,12 @@ class SettingsPanel(QWidget):
 
     def display_weather(self, result: WeatherResult):
         self.set_rain(result.is_rainy)
+        symbol = "cloud"
+        if result.is_rainy:
+            symbol = "rain"
+        elif result.weather_code == 0 or result.weather_text == "晴朗":
+            symbol = "sun"
+        self.set_weather_symbol(symbol)
         cache = "（缓存）" if result.from_cache else ""
         updated = result.observed_at.astimezone().strftime("%Y-%m-%d %H:%M")
         self.weather_temperature.setText(f"{result.temperature_c:.1f}°")
@@ -397,12 +465,17 @@ class SettingsPanel(QWidget):
             for reminder in self.scheduler.reminders:
                 time = reminder.next_due.strftime("%Y-%m-%d %H:%M") if reminder.next_due else "已完成"
                 repeat = " · 每日" if reminder.repeat_daily else ""
-                self.reminder_list.addItem(f"{time} · {reminder.title}{repeat}")
+                item = QListWidgetItem(f"{reminder.title}  ·  {time}{repeat}")
+                item.setToolTip(f"{escape(reminder.title)}<br>{time}{repeat}")
+                self.reminder_list.addItem(item)
             if 0 <= selected < self.reminder_list.count():
                 self.reminder_list.setCurrentRow(selected)
         self.reminder_view.setCurrentIndex(int(bool(self.scheduler.reminders)))
 
     def load_selected(self, row: int):
+        self.editor_title.setText("编辑提醒" if row >= 0 else "新建提醒")
+        set_primary(self.add_button, row < 0)
+        set_primary(self.edit_button, row >= 0)
         self.edit_button.setEnabled(row >= 0)
         self.delete_button.setEnabled(row >= 0)
         if row >= 0:

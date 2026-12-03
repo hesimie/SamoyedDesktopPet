@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon,
 from app_state import StateStore
 from focus_controls import FocusControls
 from focus_timer import FocusTimer
+from panel_theme import interface_font, menu_styles, panel_styles
 from pet_artwork import PetArtwork
 from reminders import Reminder, ReminderScheduler
 from settings_panel import SettingsPanel
@@ -150,6 +151,7 @@ class PetWindow(QWidget):
         self.displayed_message = None
 
         self.menu = QMenu(self)
+        self.menu.setFont(interface_font())
         self.topmost_action = self.menu.addAction("窗口置顶")
         self.topmost_action.setCheckable(True)
         self.topmost_action.setChecked(bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
@@ -159,7 +161,9 @@ class PetWindow(QWidget):
         self.eat_action = self.menu.addAction("吃饭", self.start_eating)
         self.menu.aboutToShow.connect(self.update_menu)
 
-        icon = prototype_icon()
+        icon = QIcon(str(default_artwork_dir().parent / "samoyed-icon.png"))
+        if icon.isNull():
+            icon = prototype_icon()
         self.setWindowIcon(icon)
         self.tray = QSystemTrayIcon(icon, self)
         self.tray.setToolTip(APP_NAME)
@@ -169,6 +173,10 @@ class PetWindow(QWidget):
         timer = focus_timer or FocusTimer()
         timer.restore(state.get("focus"))
         self.focus = FocusControls(self, self.menu, self.tray, timer)
+        self.focus.menu.setFont(self.menu.font())
+        self.focus.duration_dialog.setFont(interface_font())
+        QApplication.styleHints().colorSchemeChanged.connect(self.apply_popup_theme)
+        self.apply_popup_theme()
         self.menu.addSeparator()
         self.menu.addAction("查天气", self.check_weather)
         self.settings_action = self.menu.addAction("打开设置", self.open_settings)
@@ -206,6 +214,13 @@ class PetWindow(QWidget):
             screen.availableGeometryChanged.connect(self.recover_position)
         app.screenAdded.connect(self.on_screen_added)
         app.screenRemoved.connect(self.recover_position)
+
+    def apply_popup_theme(self, scheme=None):
+        if scheme is None:
+            scheme = QApplication.styleHints().colorScheme()
+        dark = scheme == Qt.ColorScheme.Dark
+        self.menu.setStyleSheet(menu_styles(dark))
+        self.focus.duration_dialog.setStyleSheet(panel_styles(dark))
 
     def open_settings(self):
         self.settings_panel.refresh_reminders()
