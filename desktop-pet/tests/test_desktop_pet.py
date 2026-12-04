@@ -6,11 +6,12 @@ import tempfile
 import unittest
 from ctypes import wintypes
 from pathlib import Path
+from unittest.mock import patch
 
 import desktop_pet as pet
 from app_state import StateStore
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -66,6 +67,7 @@ from PySide6.QtCore import QSettings, QTimer
 import desktop_pet
 
 QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, __import__('sys').argv[1])
+desktop_pet.foreground_is_fullscreen = lambda _: False
 
 class ExitFromTray(desktop_pet.PetWindow):
     def show_pet(self):
@@ -147,6 +149,51 @@ class WindowTests(unittest.TestCase):
         self.window.close()
         reopened = self.show_window(self.load_settings())
         self.assertFalse(reopened.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    def test_fullscreen_hides_pet_and_defers_visible_reminders(self):
+        with patch("desktop_pet.foreground_is_fullscreen", return_value=True) as fullscreen:
+            self.window.poll_fullscreen()
+            self.assertTrue(self.window.isHidden())
+            self.window.reminder_message = "喝水"
+            self.window.refresh_bubble()
+            self.assertFalse(self.window.bubble.isVisible())
+            fullscreen.return_value = False
+            self.window.poll_fullscreen()
+            self.assertTrue(self.window.isVisible())
+            self.assertTrue(self.window.bubble.isVisible())
+
+    def test_fullscreen_exit_preserves_manual_hide(self):
+        with patch("desktop_pet.foreground_is_fullscreen", return_value=True) as fullscreen:
+            self.window.poll_fullscreen()
+            self.window.visibility_action.trigger()
+            fullscreen.return_value = False
+            self.window.poll_fullscreen()
+            self.assertTrue(self.window.isHidden())
+
+    def test_walk_stays_inside_available_work_area(self):
+        area = self.window.screen().availableGeometry()
+        origin = QPoint(area.left() + 4, area.top() + 4)
+        self.window.move(origin)
+        self.window.start_walking()
+        animation = self.window.walk_animation
+        self.assertEqual(animation.state(), QAbstractAnimation.State.Running)
+        animation.setCurrentTime(animation.duration())
+        self.assertGreater(self.window.x(), origin.x())
+        self.assertTrue(area.contains(self.window.frameGeometry()))
+        self.assertIsNone(self.window.settings.value("position"))
+
+    def test_random_feeding_uses_existing_animation(self):
+        with patch("desktop_pet.choice", side_effect=lambda candidates: candidates[0]):
+            self.window.run_random_action()
+        self.assertEqual(self.window.artwork.state, "eat")
+
+    def test_random_actions_action_is_checkable(self):
+        self.assertTrue(self.window.random_actions_action.isCheckable())
+        self.window.random_actions_action.setChecked(False)
+        self.window.random_actions_action.setChecked(True)
+        self.assertTrue(self.window.random_action_timer.isActive())
+        self.window.random_actions_action.setChecked(False)
+        self.assertFalse(self.window.random_action_timer.isActive())
 
     @unittest.skipUnless(os.name == "nt", "Windows layered-window hit testing")
     def test_transparent_corner_passes_through_to_the_window_underneath(self):

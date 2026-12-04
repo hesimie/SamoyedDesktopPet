@@ -6,14 +6,19 @@ import sys
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from random import choice, randint
 
-from PySide6.QtCore import QLockFile, QPoint, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QLockFile, QPoint, QPropertyAnimation, QRect,
+    QRectF, QSettings, QSize, Qt, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
 from app_state import StateStore
 from focus_controls import FocusControls
 from focus_timer import FocusTimer
+from fullscreen import foreground_is_fullscreen
 from panel_theme import interface_font, menu_styles, panel_styles
 from pet_artwork import PetArtwork
 from reminders import Reminder, ReminderScheduler
@@ -23,6 +28,7 @@ from weather import WeatherResult, WeatherService
 
 
 APP_NAME = "萨摩耶桌宠"
+APP_VERSION = "1.3"
 PET_SIZE = QSize(144, 144)
 PET_BOTTOM_PADDING = 4
 PET_WINDOW_SIZE = PET_SIZE * 1.5 + QSize(0, PET_BOTTOM_PADDING)
@@ -90,7 +96,7 @@ def load_reminders(state: dict) -> list[Reminder]:
 def default_weather_fetch(url: str) -> dict:
     from urllib.request import Request, urlopen
 
-    request = Request(url, headers={"User-Agent": "SamoyedDesktopPet/0.3"})
+    request = Request(url, headers={"User-Agent": f"SamoyedDesktopPet/{APP_VERSION}"})
     with urlopen(request, timeout=10) as response:
         if response.status < 200 or response.status >= 300:
             raise OSError(f"天气服务返回 HTTP {response.status}")
@@ -120,6 +126,17 @@ class PetWindow(QWidget):
         self.drag_origin = QPoint()
         self.dragging = False
         self.interaction: str | None = None
+        self.facing_right = False
+        self.fullscreen_active = False
+        self.fullscreen_hidden = False
+        self.walk_animation = QPropertyAnimation(self, b"pos", self)
+        self.walk_animation.finished.connect(self.stop_walking)
+        self.random_action_timer = QTimer(self)
+        self.random_action_timer.setSingleShot(True)
+        self.random_action_timer.timeout.connect(self.run_random_action)
+        self.fullscreen_timer = QTimer(self)
+        self.fullscreen_timer.setInterval(400)
+        self.fullscreen_timer.timeout.connect(self.poll_fullscreen)
         self.artwork = PetArtwork(
             artwork_dir if artwork_dir is not None else default_artwork_dir(), self
         )
@@ -159,7 +176,16 @@ class PetWindow(QWidget):
         self.visibility_action = self.menu.addAction("隐藏桌宠", self.toggle_visibility)
         self.menu.addAction("恢复默认位置", self.reset_position)
         self.eat_action = self.menu.addAction("吃饭", self.start_eating)
+        self.menu.aboutToShow.connect(self.stop_walking)
         self.menu.aboutToShow.connect(self.update_menu)
+        self.fullscreen_hide_action = self.menu.addAction("全屏时自动隐藏")
+        self.fullscreen_hide_action.setCheckable(True)
+        self.fullscreen_hide_action.setChecked(settings.value("hideInFullscreen", True, type=bool))
+        self.fullscreen_hide_action.toggled.connect(self.set_fullscreen_hide)
+        self.random_actions_action = self.menu.addAction("随机动作")
+        self.random_actions_action.setCheckable(True)
+        self.random_actions_action.setChecked(settings.value("randomActions", True, type=bool))
+        self.random_actions_action.toggled.connect(self.set_random_actions)
 
         icon = QIcon(str(default_artwork_dir().parent / "samoyed-icon.png"))
         if icon.isNull():
@@ -183,7 +209,6 @@ class PetWindow(QWidget):
         self.menu.addSeparator()
         self.menu.addAction("退出", self.close)
         self.tray.show()
-        self.update_menu()
 
         self.settings_panel = SettingsPanel(
             self.state_store,
@@ -214,6 +239,10 @@ class PetWindow(QWidget):
             screen.availableGeometryChanged.connect(self.recover_position)
         app.screenAdded.connect(self.on_screen_added)
         app.screenRemoved.connect(self.recover_position)
+        if self.fullscreen_hide_action.isChecked():
+            self.fullscreen_timer.start()
+        self.schedule_random_action()
+        self.update_menu()
 
     def apply_popup_theme(self, scheme=None):
         if scheme is None:
@@ -223,7 +252,12 @@ class PetWindow(QWidget):
         self.focus.duration_dialog.setStyleSheet(panel_styles(dark))
 
     def open_settings(self):
+        self.stop_walking()
         self.settings_panel.refresh_reminders()
+        if self.settings_panel.isMinimized():
+            self.settings_panel.setWindowState(
+                self.settings_panel.windowState() & ~Qt.WindowState.WindowMinimized
+            )
         self.settings_panel.show()
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
@@ -232,8 +266,9 @@ class PetWindow(QWidget):
         self.settings_panel.activateWindow()
 
     def start_eating(self):
-        if not self.eat_action.isEnabled():
+        if not self.eat_action.isEnabled() or self.fullscreen_active:
             return
+        self.stop_walking()
         self.interaction = "eat"
         self.update_artwork()
         if self.isHidden():
@@ -285,6 +320,10 @@ class PetWindow(QWidget):
         self.update_artwork()
 
     def refresh_bubble(self):
+        if self.fullscreen_active:
+            self.displayed_message = None
+            self.bubble.hide()
+            return
         if self.reminder_message:
             message = ("桌宠提醒", self.reminder_message, True)
         elif self.focus_message:
@@ -318,6 +357,8 @@ class PetWindow(QWidget):
             state = "drag"
         elif self.reminder_message or self.focus_message:
             state = "alert"
+        elif self.interaction == "walk" and self.focus.timer.active:
+            state = "idle" if self.focus.timer.paused else "focus"
         elif self.interaction is not None:
             state = self.interaction
         elif self.focus.timer.active and not self.focus.timer.paused:
@@ -328,6 +369,8 @@ class PetWindow(QWidget):
             state = "idle"
         if state != self.interaction:
             self.interaction = None
+        if state != "walk":
+            self.walk_animation.stop()
         self.artwork.set_state(state)
         self.update_eat_action()
         self.refresh_bubble()
@@ -368,6 +411,7 @@ class PetWindow(QWidget):
         self.recover_position()
 
     def recover_position(self):
+        self.stop_walking()
         QTimer.singleShot(0, self, self.keep_on_screen)
         QTimer.singleShot(0, self, self.refresh_bubble)
 
@@ -401,6 +445,7 @@ class PetWindow(QWidget):
         self.settings.sync()
 
     def reset_position(self):
+        self.stop_walking()
         areas = self.work_areas()
         if areas:
             self.move(visible_position(self.default_position(areas[0]), self.size(), areas))
@@ -409,6 +454,11 @@ class PetWindow(QWidget):
 
     def show_pet(self):
         self.keep_on_screen()
+        self.poll_fullscreen()
+        if self.fullscreen_active:
+            self.fullscreen_hidden = True
+            self.update_menu()
+            return
         self.show()
         self.raise_()
         self.update_menu()
@@ -422,22 +472,101 @@ class PetWindow(QWidget):
         self.settings.sync()
 
     def update_menu(self):
-        visible = self.isVisible()
+        visible = self.isVisible() or self.fullscreen_hidden
         self.visibility_action.setText("隐藏桌宠" if visible else "显示桌宠")
         self.visibility_action.setEnabled(not visible or QSystemTrayIcon.isSystemTrayAvailable())
         self.update_eat_action()
 
     def update_eat_action(self):
         self.eat_action.setEnabled(
-            bool(self.artwork.frames["eat"]) and self.artwork.state not in ("eat", "drag", "alert")
+            bool(self.artwork.frames["eat"]) and not self.fullscreen_active
+            and self.artwork.state not in ("eat", "drag", "alert")
         )
 
     def toggle_visibility(self):
-        if self.isHidden():
+        if self.isHidden() and not self.fullscreen_hidden:
             self.show_pet()
         elif QSystemTrayIcon.isSystemTrayAvailable():
+            self.fullscreen_hidden = False
             self.hide()
             self.update_menu()
+
+    def set_fullscreen_hide(self, enabled: bool):
+        self.settings.setValue("hideInFullscreen", enabled)
+        if enabled:
+            self.fullscreen_timer.start()
+        else:
+            self.fullscreen_timer.stop()
+        self.poll_fullscreen()
+
+    def poll_fullscreen(self):
+        active = self.fullscreen_hide_action.isChecked() and foreground_is_fullscreen(int(self.winId()))
+        if active == self.fullscreen_active:
+            return
+        self.fullscreen_active = active
+        if active and self.isVisible():
+            self.fullscreen_hidden = True
+            self.hide()
+        elif not active and self.fullscreen_hidden:
+            self.fullscreen_hidden = False
+            self.keep_on_screen()
+            self.show()
+        self.update_menu()
+        self.refresh_bubble()
+
+    def set_random_actions(self, enabled: bool):
+        self.settings.setValue("randomActions", enabled)
+        if enabled:
+            self.schedule_random_action()
+        else:
+            self.random_action_timer.stop()
+            self.stop_walking()
+
+    def schedule_random_action(self):
+        if self.random_actions_action.isChecked():
+            self.random_action_timer.start(randint(45_000, 100_000))
+
+    def can_move(self) -> bool:
+        return (
+            not self.fullscreen_active and self.press_point is None
+            and self.artwork.state == "idle" and not self.focus.timer.active
+            and not self.weather_message
+            and not self.settings_panel.isVisible() and not self.focus.duration_dialog.isVisible()
+        )
+
+    def run_random_action(self):
+        self.schedule_random_action()
+        if (not self.random_actions_action.isChecked() or not self.isVisible()
+                or self.menu.isVisible() or not self.can_move()):
+            return
+        action = choice((self.start_eating, self.start_walking)) if self.eat_action.isEnabled() else self.start_walking
+        action()
+
+    def start_walking(self):
+        if not self.isVisible() or not self.can_move():
+            return
+        area = self.screen().availableGeometry()
+        position = self.pos()
+        distance = randint(72, 150)
+        targets = [
+            visible_position(position + QPoint(direction * distance, 0), self.size(), [area])
+            for direction in (-1, 1)
+        ]
+        targets = [target for target in targets if abs(target.x() - position.x()) >= 32]
+        if targets:
+            target = choice(targets)
+            self.facing_right = target.x() > position.x()
+            self.walk_animation.setStartValue(position)
+            self.walk_animation.setEndValue(target)
+            self.walk_animation.setDuration(round(abs(target.x() - position.x()) / 65 * 1000))
+            self.interaction = "walk"
+            self.update_artwork()
+            self.walk_animation.start()
+
+    def stop_walking(self):
+        self.walk_animation.stop()
+        if self.interaction == "walk":
+            self.finish_interaction()
 
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -454,6 +583,7 @@ class PetWindow(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self.stop_walking()
         self.artwork.set_visible(False)
         self.refresh_bubble()
 
@@ -462,7 +592,9 @@ class PetWindow(QWidget):
         self.refresh_bubble()
 
     def frame_target(self, source_size: QSize, state: str) -> QRectF:
-        size = source_size.scaled(PET_SIZE, Qt.AspectRatioMode.KeepAspectRatio)
+        # The walking profile keeps the standing animation's height on a wider canvas.
+        display_size = QSize(180, PET_SIZE.height()) if state == "walk" else PET_SIZE
+        size = source_size.scaled(display_size, Qt.AspectRatioMode.KeepAspectRatio)
         scale, anchor = ANIMATION_SCALES.get(state, (1.0, 1.0))
         width, height = size.width() * scale, size.height() * scale
         x = (self.width() - width) / 2
@@ -476,6 +608,9 @@ class PetWindow(QWidget):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             state = self.artwork.state if self.artwork.frames[self.artwork.state] else "idle"
             target = self.frame_target(frame.size(), state)
+            if self.facing_right and state in ("idle", "walk"):
+                painter.translate(self.width(), 0)
+                painter.scale(-1, 1)
             painter.drawPixmap(target, frame, QRectF(frame.rect()))
             return
         painter.translate(PET_POSITION_OFFSET)
@@ -489,6 +624,7 @@ class PetWindow(QWidget):
             "focus": "#dfeaff",
             "alert": "#ffe1bf",
             "rain": "#ddeef8",
+            "walk": "#e1f4ee",
         }[self.artwork.state]
         if self.press_point is not None:
             fill = "#a9d7ca"
@@ -500,6 +636,7 @@ class PetWindow(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self.stop_walking()
             self.press_point = event.globalPosition().toPoint()
             self.drag_origin = self.pos()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -537,6 +674,9 @@ class PetWindow(QWidget):
         super().mouseReleaseEvent(event)
 
     def closeEvent(self, event):
+        self.fullscreen_timer.stop()
+        self.random_action_timer.stop()
+        self.stop_walking()
         self.reminder_timer.stop()
         self.focus.refresh.stop()
         self.focus.duration_dialog.hide()
@@ -552,6 +692,7 @@ class PetWindow(QWidget):
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
     store = StateStore(default_state_path())
     try:
         store.path.parent.mkdir(parents=True, exist_ok=True)

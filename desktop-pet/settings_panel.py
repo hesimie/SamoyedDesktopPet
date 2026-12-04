@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from html import escape
 from uuid import uuid4
 
-from PySide6.QtCore import QDateTime, QObject, QPoint, QRect, QRunnable, QSignalBlocker, QSize, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QDateTime, QObject, QPoint, QRect, QRunnable, QSignalBlocker, QSize, QThreadPool, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QDateTimeEdit,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,7 +29,16 @@ from app_state import StateStore
 from focus_controls import DEFAULT_MINUTES, FocusControls
 from panel_theme import interface_font, panel_styles, set_primary, surface_icon, theme_colors
 from reminders import Reminder, ReminderScheduler
+from system_metrics import SystemMetrics
 from weather import PRESET_CITIES, WeatherResult, WeatherService
+
+
+THEME_OPTIONS = (
+    ("system", "跟随系统", Qt.ColorScheme.Unknown),
+    ("light", "浅色", Qt.ColorScheme.Light),
+    ("dark", "深色", Qt.ColorScheme.Dark),
+)
+THEME_SCHEMES = {mode: scheme for mode, _, scheme in THEME_OPTIONS}
 
 
 class WeatherRequest(QRunnable):
@@ -67,7 +77,8 @@ class SettingsPanel(QWidget):
         self.setWindowTitle("萨摩耶桌宠 · 设置")
         self.resize(700, 510)
         self.setObjectName("settings")
-        self.weather_cache = self.state_store.load().get("weather_cache")
+        state = self.state_store.load()
+        self.weather_cache = state.get("weather_cache")
         if not isinstance(self.weather_cache, dict):
             self.weather_cache = {}
 
@@ -220,6 +231,51 @@ class SettingsPanel(QWidget):
         editor_layout.addLayout(reminder_buttons)
         reminder_layout.addWidget(editor)
 
+        self.system_page, system_layout = self.make_page("系统状态")
+        metrics = QGridLayout()
+        metrics.setSpacing(12)
+        self.status_cpu = self.add_metric(metrics, 0, 0, "CPU 使用率")
+        self.status_memory = self.add_metric(metrics, 0, 1, "内存使用率")
+        self.status_network = self.add_metric(metrics, 1, 0, "网速（下载 / 上传）", 2)
+        self.status_battery = self.add_metric(metrics, 2, 0, "电池状态", 2)
+        metrics.setColumnStretch(0, 1)
+        metrics.setColumnStretch(1, 1)
+        system_layout.addLayout(metrics)
+        system_layout.addStretch()
+        self.system_metrics = SystemMetrics()
+        self.metrics_timer = QTimer(self)
+        self.metrics_timer.setInterval(1000)
+        self.metrics_timer.timeout.connect(self.refresh_system_metrics)
+
+        appearance, appearance_layout = self.make_page("外观")
+        theme_card = QFrame()
+        theme_card.setObjectName("reading")
+        theme_layout = QVBoxLayout(theme_card)
+        theme_layout.setContentsMargins(18, 14, 18, 14)
+        theme_layout.setSpacing(8)
+        theme_row = QHBoxLayout()
+        theme_label = QLabel("颜色主题")
+        theme_label.setObjectName("sectionTitle")
+        self.theme_combo = QComboBox()
+        self.theme_combo.setMinimumWidth(140)
+        self.theme_combo.setAccessibleName("颜色主题")
+        theme_label.setBuddy(self.theme_combo)
+        for mode, label, _ in THEME_OPTIONS:
+            self.theme_combo.addItem(label, mode)
+        saved_theme = self.theme_combo.findData(state.get("theme"))
+        self.theme_combo.setCurrentIndex(max(0, saved_theme))
+        self.theme_mode = self.theme_combo.currentData()
+        theme_row.addWidget(theme_label)
+        theme_row.addStretch(1)
+        theme_row.addWidget(self.theme_combo)
+        theme_layout.addLayout(theme_row)
+        theme_note = QLabel("应用到设置窗口、桌宠菜单和消息气泡。")
+        theme_note.setObjectName("secondary")
+        theme_note.setWordWrap(True)
+        theme_layout.addWidget(theme_note)
+        appearance_layout.addWidget(theme_card)
+        appearance_layout.addStretch()
+
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(148)
@@ -241,15 +297,16 @@ class SettingsPanel(QWidget):
         self.navigation.setObjectName("navigation")
         self.navigation.setAccessibleName("功能导航")
         self.navigation.setIconSize(QSize(20, 20))
-        self.navigation.addItems(("天气", "专注", "提醒"))
+        self.navigation.addItems(("天气", "专注", "提醒", "系统状态", "外观"))
         for row in range(self.navigation.count()):
             self.navigation.item(row).setSizeHint(QSize(0, 44))
         sidebar_layout.addWidget(self.navigation, 1)
-        pages = QStackedWidget()
-        pages.setObjectName("pages")
-        for page in (weather, focus, reminders):
-            pages.addWidget(page)
-        self.navigation.currentRowChanged.connect(pages.setCurrentIndex)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        for page in (weather, focus, reminders, self.system_page, appearance):
+            self.pages.addWidget(page)
+        self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.pages.currentChanged.connect(self.update_metrics_timer)
         self.navigation.setCurrentRow(0)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -258,7 +315,7 @@ class SettingsPanel(QWidget):
         content = QVBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
-        content.addWidget(pages, 1)
+        content.addWidget(self.pages, 1)
         content.addWidget(self.status_label)
         self.status_label.setObjectName("panelStatus")
         self.status_label.hide()
@@ -270,17 +327,19 @@ class SettingsPanel(QWidget):
         QWidget.setTabOrder(self.reminder_list, self.title_input)
 
         QGuiApplication.styleHints().colorSchemeChanged.connect(self.apply_theme)
+        QGuiApplication.styleHints().setColorScheme(THEME_SCHEMES[self.theme_mode])
         self.apply_theme()
+        self.theme_combo.currentIndexChanged.connect(self.change_theme)
 
         self.add_button.clicked.connect(self.add_reminder)
         self.edit_button.clicked.connect(self.edit_selected)
         self.delete_button.clicked.connect(self.delete_selected)
         self.reminder_list.currentRowChanged.connect(self.load_selected)
 
-        state = self.state_store.load()
         city = state.get("city")
-        if isinstance(city, str) and city in PRESET_CITIES:
-            self.city_combo.setCurrentText(city)
+        if not isinstance(city, str) or city not in PRESET_CITIES:
+            city = "上海"
+        self.city_combo.setCurrentText(city)
         minutes = state.get("focus_minutes", DEFAULT_MINUTES)
         if type(minutes) is not int or not 1 <= minutes <= 1440:
             minutes = DEFAULT_MINUTES
@@ -302,13 +361,54 @@ class SettingsPanel(QWidget):
         layout.addWidget(heading)
         return page, layout
 
+    @staticmethod
+    def add_metric(grid: QGridLayout, row: int, column: int, title: str, span: int = 1) -> QLabel:
+        card = QFrame()
+        card.setObjectName("reading")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(3)
+        caption = QLabel(title)
+        caption.setObjectName("metricCaption")
+        value = QLabel("—")
+        value.setObjectName("systemMetric")
+        value.setAccessibleName(title)
+        layout.addWidget(caption)
+        layout.addWidget(value)
+        grid.addWidget(card, row, column, 1, span)
+        return value
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.update_metrics_timer()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.metrics_timer.stop()
+
+    def update_metrics_timer(self):
+        if self.isVisible() and self.pages.currentWidget() is self.system_page:
+            if not self.metrics_timer.isActive():
+                self.system_metrics.reset()
+                self.refresh_system_metrics()
+                self.metrics_timer.start()
+        else:
+            self.metrics_timer.stop()
+
+    def refresh_system_metrics(self):
+        snapshot = self.system_metrics.sample()
+        self.status_cpu.setText(snapshot.cpu_text)
+        self.status_memory.setText(snapshot.memory_text)
+        self.status_network.setText(snapshot.network_text)
+        self.status_battery.setText(snapshot.battery_text)
+
     def apply_theme(self, scheme=None):
         if scheme is None:
             scheme = QGuiApplication.styleHints().colorScheme()
         dark = scheme == Qt.ColorScheme.Dark
         self.setStyleSheet(panel_styles(dark))
         self.dark = dark
-        for row, symbol in enumerate(("cloud", "clock", "reminder")):
+        for row, symbol in enumerate(("cloud", "clock", "reminder", "system", "appearance")):
             self.navigation.item(row).setIcon(surface_icon(symbol, dark))
         self.set_weather_symbol(self.weather_symbol_name)
         self.attribution.setText(
@@ -374,6 +474,16 @@ class SettingsPanel(QWidget):
     def change_city(self, city: str):
         self.save_values(city=city)
         self.show_cached_weather()
+
+    def change_theme(self):
+        mode = self.theme_combo.currentData()
+        if not self.save_values(theme=mode):
+            with QSignalBlocker(self.theme_combo):
+                self.theme_combo.setCurrentIndex(self.theme_combo.findData(self.theme_mode))
+            return
+        self.theme_mode = mode
+        self.show_status("")
+        QGuiApplication.styleHints().setColorScheme(THEME_SCHEMES[mode])
 
     def show_status(self, text: str):
         self.status_label.setText(text)

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent
@@ -31,6 +32,7 @@ class PetDisplayTests(unittest.TestCase):
             "focus": ["#2233cc"],
             "alert": ["#cc5522"],
             "rain": ["#217aa0"],
+            "walk": ["#429a5a", "#327f47"],
         }.items():
             directory = self.art / name
             directory.mkdir(parents=True)
@@ -79,6 +81,42 @@ class PetDisplayTests(unittest.TestCase):
             QTest.qWait(50)
         self.assertEqual(self.displayed_color(), "#114433")
         self.assertEqual(self.pet.pos(), original_position)
+
+    def test_settings_menu_restores_a_minimized_settings_window(self):
+        panel = self.pet.settings_panel
+        panel.showMinimized()
+        self.assertTrue(panel.isMinimized())
+        menu = self.pet.menu
+        menu.popup(self.pet.mapToGlobal(self.pet.rect().center()))
+        self.app.processEvents()
+        action_rect = menu.actionGeometry(self.pet.settings_action)
+        self.assertTrue(action_rect.isValid())
+        QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=action_rect.center())
+        self.assertTrue(panel.isVisible())
+        self.assertFalse(panel.isMinimized())
+
+    def test_random_walk_animates_frames_during_movement_and_restores_idle(self):
+        original_position = self.pet.pos()
+        self.pet.random_actions_action.setChecked(True)
+        with patch("desktop_pet.choice", side_effect=lambda options: options[-1]):
+            self.pet.run_random_action()
+        self.assertEqual(self.displayed_color(), "#429a5a")
+        self.pet.artwork.advance()
+        self.assertEqual(self.displayed_color(), "#327f47")
+        animation = self.pet.walk_animation
+        animation.setCurrentTime(animation.duration())
+        self.assertNotEqual(self.pet.pos(), original_position)
+        self.assertEqual(self.displayed_color(), "#114433")
+
+    def test_reminder_interrupts_walk_and_stops_movement(self):
+        self.pet.start_walking()
+        self.assertEqual(self.displayed_color(), "#429a5a")
+        self.pet.reminder_message = "站起来"
+        self.pet.update_artwork()
+        stopped_at = self.pet.pos()
+        QTest.qWait(80)
+        self.assertEqual(self.pet.pos(), stopped_at)
+        self.assertEqual(self.displayed_color(), "#cc5522")
 
     def test_focus_controls_in_settings_drive_animation_and_countdown(self):
         self.pet.open_settings()
@@ -167,6 +205,7 @@ class PetDisplayTests(unittest.TestCase):
 
         weather = WeatherResult("杭州", 16, 19, 14, "中雨", datetime.now(), False, "", 63)
         panel = self.pet.settings_panel
+        panel.city_combo.setCurrentText("杭州")
         panel.weather_finished("杭州", weather)
         self.assertEqual(self.displayed_color(), "#217aa0")
         self.pet.focus.start_preset()

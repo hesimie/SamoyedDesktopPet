@@ -92,8 +92,8 @@ class FoundationTests(unittest.TestCase):
 
         window = self.open_pet(WeatherService(online, datetime.now))
         panel = window.settings_panel
-        panel.city_combo.setCurrentText("上海")
-        self.assertEqual(self.store.load()["city"], "上海")
+        panel.city_combo.setCurrentText("杭州")
+        self.assertEqual(self.store.load()["city"], "杭州")
         panel.refresh_weather()
         for _ in range(50):
             if panel.refresh_button.isEnabled():

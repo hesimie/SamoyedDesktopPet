@@ -8,7 +8,7 @@ class PetArtwork(QObject):
     changed = Signal()
     action_finished = Signal()
 
-    states = ("idle", "click", "eat", "drag", "focus", "alert", "rain")
+    states = ("idle", "click", "eat", "drag", "focus", "alert", "rain", "walk")
     one_shot_states = ("click", "eat")
     frame_interval_ms = 100
 

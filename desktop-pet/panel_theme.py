@@ -45,7 +45,7 @@ def theme_colors(dark: bool) -> ThemeColors:
 
 def interface_font() -> QFont:
     font = QFont()
-    font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Segoe UI"])
+    font.setFamilies(["Noto Sans SC", "DengXian", "Microsoft YaHei UI", "Segoe UI"])
     font.setPixelSize(14)
     return font
 
@@ -80,6 +80,20 @@ def surface_icon(symbol: str, dark: bool, size: int = 20) -> QIcon:
     elif symbol == "clock":
         painter.drawEllipse(QRectF(2.8, 2.8, 14.4, 14.4))
         painter.drawLines([QLineF(10, 6, 10, 10), QLineF(10, 10, 13, 12)])
+    elif symbol == "system":
+        painter.drawRoundedRect(QRectF(2.5, 4, 15, 12), 2.5, 2.5)
+        path = QPainterPath(QPointF(5, 10))
+        path.lineTo(7.5, 10)
+        path.lineTo(9, 7.5)
+        path.lineTo(11, 12.5)
+        path.lineTo(12.5, 10)
+        path.lineTo(15, 10)
+        painter.drawPath(path)
+    elif symbol == "appearance":
+        painter.drawEllipse(QRectF(3, 3, 14, 14))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme_colors(dark).accent))
+        painter.drawPie(QRectF(3, 3, 14, 14), 90 * 16, 180 * 16)
     else:
         painter.drawRoundedRect(QRectF(3, 3.5, 14, 13), 3, 3)
         painter.drawLines([QLineF(6, 8, 14, 8), QLineF(6, 12, 12, 12)])
@@ -102,11 +116,12 @@ def panel_styles(dark: bool) -> str:
     return f"""
         QWidget#settings, QStackedWidget#pages, QInputDialog {{ background: {c.background}; }}
         QLabel {{ color: {c.text}; }}
-        QLabel#pageTitle {{ font-size: 28px; font-weight: 700; }}
-        QLabel#sectionTitle, QLabel#sidebarTitle {{ font-size: 14px; font-weight: 700; }}
+        QLabel#pageTitle {{ font-size: 28px; font-weight: 650; }}
+        QLabel#sectionTitle, QLabel#sidebarTitle {{ font-size: 14px; font-weight: 650; }}
         QLabel#secondary, QLabel#panelStatus {{ color: {c.secondary}; font-size: 13px; }}
         QLabel#panelStatus {{ padding: 0 26px 12px; }}
         QLabel#metricCaption, QLabel#focusStatus {{ color: {c.accent}; font-weight: 700; }}
+        QLabel#systemMetric {{ color: {c.text}; font-size: 21px; font-weight: 700; }}
         QLabel#temperature {{ color: {c.text}; font-size: 61px; font-weight: 700; }}
         QLabel#focusClock {{ color: {c.text}; font-size: 62px; font-weight: 700; }}
         QLabel#weatherSymbol {{ background: {c.surface}; border-radius: 42px; }}

@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime
+from PySide6.QtCore import QDateTime, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -49,6 +49,13 @@ class SettingsPanelTests(unittest.TestCase):
         self.panel.show()
         self.app.processEvents()
 
+    def test_weather_defaults_to_shanghai_without_a_saved_city(self):
+        self.store.save({})
+        panel = SettingsPanel(self.store, self.weather, self.scheduler)
+        self.addCleanup(panel.close)
+        self.assertEqual(panel.city_combo.currentText(), "上海")
+        self.assertEqual(self.panel.city_combo.currentText(), "杭州")
+
     def test_refresh_weather_shows_result_and_persists_selected_city(self):
         self.panel.city_combo.setCurrentText("上海")
         self.panel.refresh_weather()
@@ -92,3 +99,36 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertEqual(records[0]["id"], original_id)
         self.assertEqual(records[0]["title"], "带水杯")
         self.assertTrue(records[0]["repeat_daily"])
+
+    def test_system_status_page_exposes_metrics(self):
+        self.panel.navigation.setCurrentRow(3)
+        self.assertTrue(self.panel.status_cpu.isVisible())
+        self.assertEqual(self.panel.status_cpu.text(), "—")
+        self.assertEqual(self.panel.status_network.text(), "—")
+        self.assertTrue(self.panel.metrics_timer.isActive())
+        QTest.qWait(self.panel.metrics_timer.interval() + 100)
+        self.assertRegex(self.panel.status_cpu.text(), r"^\d{1,3}%$")
+        self.assertRegex(self.panel.status_memory.text(), r"^\d{1,3}%$")
+        self.assertIn("B/s", self.panel.status_network.text())
+        self.assertNotEqual(self.panel.status_battery.text(), "—")
+        self.panel.navigation.setCurrentRow(0)
+        self.assertFalse(self.panel.metrics_timer.isActive())
+
+    def test_appearance_choice_applies_and_survives_reopening(self):
+        hints = self.app.styleHints()
+        self.addCleanup(hints.setColorScheme, Qt.ColorScheme.Unknown)
+        appearance = self.panel.navigation.findItems("外观", Qt.MatchFlag.MatchExactly)[0]
+        self.panel.navigation.setCurrentItem(appearance)
+        combo = self.panel.theme_combo
+        self.assertTrue(combo.isVisible())
+        combo.setCurrentIndex(combo.findData("dark"))
+        self.assertEqual(hints.colorScheme(), Qt.ColorScheme.Dark)
+        self.assertTrue(self.panel.dark)
+        reopened = SettingsPanel(self.store, self.weather, self.scheduler)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.theme_combo.currentData(), "dark")
+        reopened.theme_combo.setCurrentIndex(reopened.theme_combo.findData("light"))
+        self.assertEqual(hints.colorScheme(), Qt.ColorScheme.Light)
+        self.assertFalse(reopened.dark)
+        reopened.theme_combo.setCurrentIndex(reopened.theme_combo.findData("system"))
+        self.assertEqual(self.store.load()["theme"], "system")
